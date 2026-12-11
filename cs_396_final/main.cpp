@@ -9,7 +9,8 @@ int main(void)
 	SequenceB = get_nucleotide_sequences(FileNameB);
 
 	int ASize = SequenceA.size(), BSize = SequenceB.size();
-	int DArraySize, ScoringMatrixSize = ASize * BSize;
+	int ScoringMatrixSize = ASize * BSize;
+	int DArraySize = ASize * BSize;
 	int AlignedSequenceSize = std::max(ASize, BSize);
 
 	std::vector<int> ScoringMatrix(ScoringMatrixSize, 0);

@@ -1,121 +1,123 @@
 ﻿
+//libraries
 #include "cuda_runtime.h"
 #include "device_launch_parameters.h"
+#include "functions.h"
 
 #include <stdio.h>
+#include <vector>
+#include <random>
+#include <iostream>
+#include <chrono>
+#include <cmath>
 
-cudaError_t addWithCuda(int *c, const int *a, const int *b, unsigned int size);
+#define TILE_SIZE 8
 
-__global__ void addKernel(int *c, const int *a, const int *b)
+__global__ void find_path(int* ScoringMatrix, char* DirectionArray)
 {
-    int i = threadIdx.x;
-    c[i] = a[i] + b[i];
+
 }
 
+__global__ void traceback(char* SequenceA, char* SequenceB, char* DirectionArray, char* AlignedSequenceA, char* AlignedSequenceB)
+{
+
+}
+
+//main function for executing matrix multiplications
 int main()
 {
-    const int arraySize = 5;
-    const int a[arraySize] = { 1, 2, 3, 4, 5 };
-    const int b[arraySize] = { 10, 20, 30, 40, 50 };
-    int c[arraySize] = { 0 };
 
-    // Add vectors in parallel.
-    cudaError_t cudaStatus = addWithCuda(c, a, b, arraySize);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "addWithCuda failed!");
-        return 1;
-    }
 
-    printf("{1,2,3,4,5} + {10,20,30,40,50} = {%d,%d,%d,%d,%d}\n",
-        c[0], c[1], c[2], c[3], c[4]);
+	//create vectors for storing values
+	std::vector<char> SequenceA, SequenceB;
+	std::string FileNameA = "Covid_RNA_Sequence_2019.txt", FileNameB = "Covid_RNA_Sequence_2026.txt";
 
-    // cudaDeviceReset must be called before exiting in order for profiling and
-    // tracing tools such as Nsight and Visual Profiler to show complete traces.
-    cudaStatus = cudaDeviceReset();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaDeviceReset failed!");
-        return 1;
-    }
+	SequenceA = get_nucleotide_sequences(FileNameA);
+	SequenceB = get_nucleotide_sequences(FileNameB);
 
-    return 0;
-}
+	int ASize = SequenceA.size(), BSize = SequenceB.size();
+	int ScoringMatrixSize = ASize * BSize;
+	int DArraySize = ScoringMatrixSize;
+	int AlignedSequenceSize = std::max(ASize, BSize);
 
-// Helper function for using CUDA to add vectors in parallel.
-cudaError_t addWithCuda(int *c, const int *a, const int *b, unsigned int size)
-{
-    int *dev_a = 0;
-    int *dev_b = 0;
-    int *dev_c = 0;
-    cudaError_t cudaStatus;
+	std::vector<int> ScoringMatrix(ScoringMatrixSize, 0);
 
-    // Choose which GPU to run on, change this on a multi-GPU system.
-    cudaStatus = cudaSetDevice(0);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaSetDevice failed!  Do you have a CUDA-capable GPU installed?");
-        goto Error;
-    }
+	ScoringMatrix = build_initial_matrix(ScoringMatrixSize, ASize, BSize);
 
-    // Allocate GPU buffers for three vectors (two input, one output)    .
-    cudaStatus = cudaMalloc((void**)&dev_c, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	std::vector<char> ScoreDirectionsArray(DArraySize, '\0');
+	std::vector<char> AlignedSequenceA(AlignedSequenceSize, '\0');
+	std::vector<char> AlignedSequenceB(AlignedSequenceSize, '\0');
 
-    cudaStatus = cudaMalloc((void**)&dev_a, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	//variable for counting correct computations, and variables for controlling the dimensions of a block
+	int ThreadColumns = TILE_SIZE, ThreadRows = TILE_SIZE;
 
-    cudaStatus = cudaMalloc((void**)&dev_b, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	//pointers for performing matrix multiplication in parallel using GPU
+	char* d_SequenceA;
+	char* d_SequenceB;
+	int* d_ScoringMatrix;
+	char* d_DirectionArray;
+	char* d_AlignedSequenceA;
+	char* d_AlignedSequenceB;
 
-    // Copy input vectors from host memory to GPU buffers.
-    cudaStatus = cudaMemcpy(dev_a, a, size * sizeof(int), cudaMemcpyHostToDevice);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	//float variables for tracking speed of kernel execution
+	float TimeInMS = 0.0;
 
-    cudaStatus = cudaMemcpy(dev_b, b, size * sizeof(int), cudaMemcpyHostToDevice);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	//allocate memory for two arrays to be multiplied and two additional arrays for storing results from shared and global matrix
+	//multiplication
+	cudaMalloc((void**)&d_SequenceA, sizeof(char) * ASize);
+	cudaMalloc((void**)&d_SequenceB, sizeof(char) * BSize);
+	cudaMalloc((void**)&d_ScoringMatrix, sizeof(int) * ScoringMatrixSize);
+	cudaMalloc((void**)&d_DirectionArray, sizeof(char) * DArraySize);
+	cudaMalloc((void**)&d_AlignedSequenceA, sizeof(char) * AlignedSequenceSize);
+	cudaMalloc((void**)&d_AlignedSequenceB, sizeof(char) * AlignedSequenceSize);
 
-    // Launch a kernel on the GPU with one thread for each element.
-    addKernel<<<1, size>>>(dev_c, dev_a, dev_b);
 
-    // Check for any errors launching the kernel
-    cudaStatus = cudaGetLastError();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "addKernel launch failed: %s\n", cudaGetErrorString(cudaStatus));
-        goto Error;
-    }
-    
-    // cudaDeviceSynchronize waits for the kernel to finish, and returns
-    // any errors encountered during the launch.
-    cudaStatus = cudaDeviceSynchronize();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching addKernel!\n", cudaStatus);
-        goto Error;
-    }
+	//create CUDA events for tracking speed of matrix multiplication
+	cudaEvent_t start, stop;
+	cudaEventCreate(&start);
+	cudaEventCreate(&stop);
 
-    // Copy output vector from GPU buffer to host memory.
-    cudaStatus = cudaMemcpy(c, dev_c, size * sizeof(int), cudaMemcpyDeviceToHost);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	//copy the two matrices to be multiplied over to the GPU
+	cudaMemcpy((void*)d_SequenceA, (void*)&SequenceA[0], sizeof(char) * ASize, cudaMemcpyHostToDevice);
+	cudaMemcpy((void*)d_SequenceB, (void*)&SequenceA[0], sizeof(char) * BSize, cudaMemcpyHostToDevice);
+	cudaMemcpy((void*)d_ScoringMatrix, (void*)&ScoringMatrix[0], sizeof(char) * ScoringMatrixSize, cudaMemcpyHostToDevice);
 
-Error:
-    cudaFree(dev_c);
-    cudaFree(dev_a);
-    cudaFree(dev_b);
-    
-    return cudaStatus;
+	//specify how many blocks will be created. 
+	//divide total columns by how many columns are in a block
+	//divide total rows by how many rows are in a block
+	dim3 grid(std::ceil(float(ASize) / ThreadColumns), std::ceil(float(BSize) / ThreadRows));
+
+	//specify the dimensions of a block, columns by rows
+	dim3 threads(ThreadColumns, ThreadRows);
+
+	//CUDA start event for global matrix multiplication
+	cudaEventRecord(start);
+
+	//KERNAL HERE
+
+	//CUDA end event for global matrix multiplication
+	cudaEventRecord(stop);
+
+	//wait for global stop
+	cudaEventSynchronize(stop);
+
+	//copy both result arrays back to CPU
+	cudaMemcpy((void*)&AlignedSequenceA[0], (void*)d_AlignedSequenceA, sizeof(double) * AlignedSequenceSize, cudaMemcpyDeviceToHost);
+	cudaMemcpy((void*)&AlignedSequenceB[0], (void*)d_AlignedSequenceB, sizeof(double) * AlignedSequenceSize, cudaMemcpyDeviceToHost);
+
+	//calculate run times using CUDA start and stop events
+	cudaEventElapsedTime(&TimeInMS, start, stop);
+
+	//free memory allocated for matrix multiplication
+	cudaFree(d_SequenceA);
+	cudaFree(d_SequenceB);
+	cudaFree(d_ScoringMatrix);
+	cudaFree(d_DirectionArray);
+	cudaFree(d_AlignedSequenceA);
+	cudaFree(d_AlignedSequenceB);
+
+	//output runtimes for shared and global memory matrix multiplications
+	std::cout << "Execution time using global memory: " << TimeInMS << "ms" << std::endl;
+
+	return 0;
 }
