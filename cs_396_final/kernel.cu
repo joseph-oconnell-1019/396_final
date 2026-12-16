@@ -1,121 +1,152 @@
-﻿
-#include "cuda_runtime.h"
-#include "device_launch_parameters.h"
+﻿#include <algorithm>
+#include <iostream>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <fstream>
+#include <cuda_runtime.h>
 
-#include <stdio.h>
+// Constant Incremental Gap Penalty
+constexpr int W = 2;
 
-cudaError_t addWithCuda(int *c, const int *a, const int *b, unsigned int size);
-
-__global__ void addKernel(int *c, const int *a, const int *b)
-{
-    int i = threadIdx.x;
-    c[i] = a[i] + b[i];
+// Similarity Score
+__host__ __device__ inline int S(char a, char b) {
+	return (a == b) ? 3 : -3;
 }
 
-int main()
-{
-    const int arraySize = 5;
-    const int a[arraySize] = { 1, 2, 3, 4, 5 };
-    const int b[arraySize] = { 10, 20, 30, 40, 50 };
-    int c[arraySize] = { 0 };
+// Computes every cell on anti-diagonal d (where i + j == d).
+// H is a flat row-major array: H[i][j] -> H[i * cols + j]
+__global__ void fillDiagonal(int* H, const char* s1, const char* s2,
+	int d, int iStart, int count, int cols) {
+	int t = blockIdx.x * blockDim.x + threadIdx.x;
+	if (t >= count) return;
 
-    // Add vectors in parallel.
-    cudaError_t cudaStatus = addWithCuda(c, a, b, arraySize);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "addWithCuda failed!");
-        return 1;
-    }
+	int i = iStart + t;
+	int j = d - i;
 
-    printf("{1,2,3,4,5} + {10,20,30,40,50} = {%d,%d,%d,%d,%d}\n",
-        c[0], c[1], c[2], c[3], c[4]);
+	int diag = H[(i - 1) * cols + (j - 1)] + S(s1[i - 1], s2[j - 1]);
+	int up = H[(i - 1) * cols + j] - W;
+	int left = H[i * cols + (j - 1)] - W;
 
-    // cudaDeviceReset must be called before exiting in order for profiling and
-    // tracing tools such as Nsight and Visual Profiler to show complete traces.
-    cudaStatus = cudaDeviceReset();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaDeviceReset failed!");
-        return 1;
-    }
-
-    return 0;
+	H[i * cols + j] = max(max(diag, up), max(left, 0));
 }
 
-// Helper function for using CUDA to add vectors in parallel.
-cudaError_t addWithCuda(int *c, const int *a, const int *b, unsigned int size)
-{
-    int *dev_a = 0;
-    int *dev_b = 0;
-    int *dev_c = 0;
-    cudaError_t cudaStatus;
+std::string SmithWaterman(std::vector<char>& Sq1, std::vector<char>& Sq2) {
+	int n = Sq1.size();
+	int m = Sq2.size();
+	int cols = m + 1;
+	size_t total = (size_t)(n + 1) * cols;
 
-    // Choose which GPU to run on, change this on a multi-GPU system.
-    cudaStatus = cudaSetDevice(0);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaSetDevice failed!  Do you have a CUDA-capable GPU installed?");
-        goto Error;
-    }
+	// allocate device memory and copy the sequences over
+	int* d_H;
+	char* d_s1;
+	char* d_s2;
+	cudaMalloc(&d_H, total * sizeof(int));
+	cudaMalloc(&d_s1, n);
+	cudaMalloc(&d_s2, m);
+	cudaMemset(d_H, 0, total * sizeof(int));
+	cudaMemcpy(d_s1, Sq1.data(), n, cudaMemcpyHostToDevice);
+	cudaMemcpy(d_s2, Sq2.data(), m, cudaMemcpyHostToDevice);
 
-    // Allocate GPU buffers for three vectors (two input, one output)    .
-    cudaStatus = cudaMalloc((void**)&dev_c, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	// fill the scoring matrix one anti-diagonal at a time
+	const int threads = 256;
+	for (int d = 2; d <= n + m; d++) {
+		int iStart = std::max(1, d - m);
+		int iEnd = std::min(n, d - 1);
+		int count = iEnd - iStart + 1;
+		int blocks = (count + threads - 1) / threads;
+		fillDiagonal << <blocks, threads >> > (d_H, d_s1, d_s2, d, iStart, count, cols);
+	}
 
-    cudaStatus = cudaMalloc((void**)&dev_a, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	// copy the matrix back for the traceback
+	std::vector<int> H(total);
+	cudaMemcpy(H.data(), d_H, total * sizeof(int), cudaMemcpyDeviceToHost);
 
-    cudaStatus = cudaMalloc((void**)&dev_b, size * sizeof(int));
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-        goto Error;
-    }
+	int Largest = 0, i = 0, j = 0;
+	for (int x = 1; x <= n; x++) {
+		for (int y = 1; y <= m; y++) {
+			if (H[x * cols + y] > Largest) {
+				Largest = H[x * cols + y];
+				i = x;
+				j = y;
+			}
+		}
+	}
 
-    // Copy input vectors from host memory to GPU buffers.
-    cudaStatus = cudaMemcpy(dev_a, a, size * sizeof(int), cudaMemcpyHostToDevice);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	cudaFree(d_H);
+	cudaFree(d_s1);
+	cudaFree(d_s2);
 
-    cudaStatus = cudaMemcpy(dev_b, b, size * sizeof(int), cudaMemcpyHostToDevice);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	// traceback
+	std::string align1, align2;
+	while (i > 0 && j > 0 && H[i * cols + j] > 0) {
+		int cur = H[i * cols + j];
+		int scoreDiag = H[(i - 1) * cols + (j - 1)] + S(Sq1[i - 1], Sq2[j - 1]);
+		int scoreLeft = H[i * cols + (j - 1)] - W;
 
-    // Launch a kernel on the GPU with one thread for each element.
-    addKernel<<<1, size>>>(dev_c, dev_a, dev_b);
+		if (cur == scoreDiag) {
+			// both sequences advance
+			align1 += Sq1[i - 1];
+			align2 += Sq2[j - 1];
+			i--;
+			j--;
+		}
+		else if (cur == scoreLeft) {
+			// gap in Sq1
+			align1 += '-';
+			align2 += Sq2[j - 1];
+			j--;
+		}
+		else {
+			// gap in Sq2
+			align1 += Sq1[i - 1];
+			align2 += '-';
+			i--;
+		}
+	}
 
-    // Check for any errors launching the kernel
-    cudaStatus = cudaGetLastError();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "addKernel launch failed: %s\n", cudaGetErrorString(cudaStatus));
-        goto Error;
-    }
-    
-    // cudaDeviceSynchronize waits for the kernel to finish, and returns
-    // any errors encountered during the launch.
-    cudaStatus = cudaDeviceSynchronize();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching addKernel!\n", cudaStatus);
-        goto Error;
-    }
+	std::reverse(align1.begin(), align1.end());
+	std::reverse(align2.begin(), align2.end());
 
-    // Copy output vector from GPU buffer to host memory.
-    cudaStatus = cudaMemcpy(c, dev_c, size * sizeof(int), cudaMemcpyDeviceToHost);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!");
-        goto Error;
-    }
+	return align1 + "\n" + align2;
+}
 
-Error:
-    cudaFree(dev_c);
-    cudaFree(dev_a);
-    cudaFree(dev_b);
-    
-    return cudaStatus;
+// Reads a sequence from a text file, skipping whitespace and FASTA header lines
+std::vector<char> loadSequence(const std::string& filename) {
+	std::ifstream file(filename);
+	if (!file) {
+		std::cerr << "Could not open " << filename << std::endl;
+		exit(1);
+	}
+
+	std::vector<char> seq;
+	std::string line;
+	while (std::getline(file, line)) {
+		for (char c : line) {
+			if (std::isalpha((unsigned char)c)) {
+				seq.push_back(std::toupper((unsigned char)c));
+			}
+		}
+	}
+	return seq;
+}
+
+int main() {
+
+	std::vector<char> Sq1 = loadSequence("Covid_RNA_Sequence_2019.txt");
+	std::vector<char> Sq2 = loadSequence("Covid_RNA_Sequence_2026.txt");
+	std::cout << "Loaded " << Sq1.size() << " and " << Sq2.size() << " bases" << std::endl;
+
+	cudaFree(0);   // forces CUDA to initialize before timing starts
+
+	auto start = std::chrono::high_resolution_clock::now();
+	std::string result = SmithWaterman(Sq1, Sq2);
+	auto end = std::chrono::high_resolution_clock::now();
+
+	std::chrono::duration<double, std::milli> elapsed = end - start;
+
+	std::cout << "Alignment:\n" << result << std::endl;
+	std::cout << "Time: " << elapsed.count() << " ms" << std::endl;
+
+	return 0;
 }
