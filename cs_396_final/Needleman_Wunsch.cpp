@@ -1,4 +1,4 @@
-#include "functions.h"
+#include "Needleman_Wunsch.h"
 
 std::vector<char> get_nucleotide_sequences(std::string FileName)
 {
