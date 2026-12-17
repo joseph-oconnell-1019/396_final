@@ -13,6 +13,9 @@
 
 #define TILE_SIZE 8
 
+//Global Sequence Alignment, tiles divide matrix into diagonals
+//one block calculates one tile
+//each thread in a block calculates one row of the tile
 __global__ void find_path(int* ScoringMatrix, char* DirectionArray, char* d_SequenceA, char* d_SequenceB, int ASize, int BSize, int FirstRowInCurrentDiagonal, int CurrentDiagonal)
 {
 	int BlockRow = FirstRowInCurrentDiagonal + blockIdx.x;
@@ -58,19 +61,27 @@ __global__ void find_path(int* ScoringMatrix, char* DirectionArray, char* d_Sequ
 	}
 }
 
-//main function for executing matrix multiplications
+//main function for executing sequence alignments
 int main()
 {
+	//character variable to exit loop
 	char exit = '\0';
 	
+	//keep running tests until user is done
 	while (exit != 'n')
 	{
+		//variable for storing which alignment to run
 		int TestToRun = -1;
+
+		//variables for storing which sequences to use in alignment
 		int SequenceToRun1 = -1;
 		int SequenceToRun2 = -1;
+
+		//variables for storing corresponding file names
 		std::string FileNameA, FileNameB;
 
-		std::cout << "Please Select which test you would like to run: " << std::endl;
+		//prompt user 
+		std::cout << "Please Select which sequence alignment you would like to run: " << std::endl;
 		std::cout << "1 - Global Sequence Alignment (SEQUENTIAL)" << std::endl;
 		std::cout << "2 - Global Sequence Alignment (PARALLEL)" << std::endl;
 		std::cout << "3 - Local Sequence Alignment	(SEQUENTIAL)" << std::endl;
